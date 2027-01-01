@@ -21,23 +21,65 @@ public sealed partial class MainWindow
         return panel;
     }
 
-    private static StackPanel Line(params UIElement[] controls)
+    private static TextBlock Note(string text)
     {
-        var panel = Stack(controls);
-        panel.Orientation = Orientation.Horizontal;
-        return panel;
+        var note = Caption(text);
+        note.TextWrapping = TextWrapping.Wrap;
+        note.TextTrimming = TextTrimming.None;
+        note.IsTextSelectionEnabled = true;
+        return note;
     }
 
-    private static Grid Columns(params FrameworkElement[] items)
+    private static TextBlock Reading(string value, bool numeric = false, bool muted = false)
     {
-        var grid = new Grid { ColumnSpacing = 12 };
-        foreach (var item in items)
+        var text = RustyUi.Cell(value, numeric, muted);
+        text.TextWrapping = TextWrapping.Wrap;
+        text.TextTrimming = TextTrimming.None;
+        return text;
+    }
+
+    private static StackPanel Facts(params (string Label, string Value)[] rows)
+    {
+        var table = new StackPanel { Spacing = 6 };
+        foreach (var (label, value) in rows)
         {
-            Grid.SetColumn(item, grid.ColumnDefinitions.Count);
-            grid.ColumnDefinitions.Add(new ColumnDefinition());
-            grid.Children.Add(item);
+            var field = Reading(value, true);
+            field.IsTextSelectionEnabled = true;
+            table.Children.Add(RustyUi.Cells((Reading(label, muted: true), 1), (field, 1.3)));
         }
-        return grid;
+        return table;
+    }
+
+    private sealed record Column(string Title, double Weight, Func<JsonElement, string> Format, bool Numeric = true);
+
+    private static Grid ReportRow(Column[] columns, JsonElement? row = null)
+    {
+        var line = RustyUi.Cells(columns.Select(c => ((FrameworkElement)Reading(
+            row is JsonElement item ? c.Format(item) : c.Title, c.Numeric, !row.HasValue), c.Weight)).ToArray());
+        if (!row.HasValue) line.Margin = new Thickness(12, 0, 14, 0);
+        return line;
+    }
+
+    private static ListView ReportList(string name, double height)
+    {
+        var list = new ListView { MaxHeight = height, ItemContainerStyle = StyleFor("ResultItem") };
+        AutomationProperties.SetName(list, name);
+        return list;
+    }
+
+    private static string Describe(Column[] columns, JsonElement row) =>
+        string.Join("   •   ", columns.Select(c => $"{c.Title}: {c.Format(row)}"));
+
+    private static void Populate(ListView list, Column[] columns, JsonElement[] rows)
+    {
+        list.Items.Clear();
+        foreach (var row in rows)
+        {
+            var item = new ListViewItem { Content = ReportRow(columns, row) };
+            AutomationProperties.SetName(item, Describe(columns, row));
+            list.Items.Add(item);
+        }
+        if (rows.Length > 0) list.SelectedIndex = 0;
     }
 
     private static TextBlock Body(string text) => new()
@@ -58,9 +100,6 @@ public sealed partial class MainWindow
         ? $"{(long)s / 3600}h {(long)s / 60 % 60:D2}m {(long)s % 60:D2}s" : "Not reported";
     private static string Signed(JsonElement value, string unit) => Format(value, " " + unit, "+#,0;-#,0;0");
 
-    private static Border Metric(string title, string value, string hint) =>
-        Card(Stack(Caption(title), new TextBlock { FontSize = 23, Text = value, TextWrapping = TextWrapping.Wrap }, Body(hint)));
-
     private static ProgressBar Meter(string name, double level)
     {
         var bar = new ProgressBar { Value = Math.Clamp(level, 0, 100) };
@@ -75,12 +114,14 @@ public sealed partial class MainWindow
     private void BuildPages()
     {
         var live = Stack(Body("Reading power status…"));
-        var result = Stack(Card(Stack(Heading("How much can your battery still hold?"),
-            Body("Generate a local Windows battery report, or open or drop one powercfg XML report or Battery JSON export. HTML reports aren’t supported."),
-            Body("Generated XML stays in the preview’s private profile and is removed after parsing. No power settings change."))));
+        var result = Stack(RustyUi.Empty("\uE9D2", "Check capacity and wear",
+            "Generate a Windows battery report, or open or drop a powercfg XML report or Battery JSON export. HTML isn’t supported."),
+            Note("Windows generates the report locally. The XML is removed after parsing and no power settings change."));
         var progress = new ProgressBar { IsIndeterminate = true, Visibility = Visibility.Collapsed };
-        var message = Body("No report loaded.");
-        var commands = Line();
+        var message = Note("");
+        message.Visibility = Visibility.Collapsed;
+        var health = new ScrollViewer();
+        var commands = RustyUi.Toolbar();
         bool unsaved = false, stopping = false;
         var cancel = ActionButton("Cancel generation", async () =>
         {
@@ -111,12 +152,13 @@ public sealed partial class MainWindow
             live.Children.Clear();
             var level = data.GetProperty("level");
             bool absent = data.GetProperty("installed").ValueKind == JsonValueKind.False;
-            string label = absent ? "No battery detected" : Format(level, "%") + (data.GetProperty("charging").ValueKind == JsonValueKind.True ? "   •   Charging" : "");
-            live.Children.Add(Heading($"{data.GetProperty("source")}    {label}"));
+            string label = absent ? "No battery detected" : Format(level, "%") +
+                (data.GetProperty("charging").ValueKind == JsonValueKind.True ? " · Charging" : "");
+            live.Children.Add(RustyUi.Toolbar(Heading(label), RustyUi.Badge(data.GetProperty("source").ToString())));
             if (Number(level) is double charge) live.Children.Add(Meter("Current charge on this PC", charge));
             var remaining = data.GetProperty("remaining");
-            live.Children.Add(Body($"This PC at {DateTime.Now:t}   •   Energy saver: {data.GetProperty("saver")}" +
-                (Number(remaining) != null ? $"   •   Windows estimate: {Duration(remaining)} left" : "")));
+            live.Children.Add(Note($"This PC at {DateTime.Now:t}   •   Energy saver: {data.GetProperty("saver")}" +
+                (Number(remaining) != null ? $"   •   Windows estimates {Duration(remaining)} left" : "")));
         }
 
         async Task Load(bool generate, string[]? inputs = null)
@@ -134,8 +176,9 @@ public sealed partial class MainWindow
                 }
                 if (unsaved && !await Discard()) return;
                 if (generate) GoTo(0);
+                health.ChangeView(null, 0, null);
                 message.Text = generate ? "Asking Windows for a report…" : "Checking the report and matching readings…";
-                progress.Visibility = Visibility.Visible;
+                progress.Visibility = message.Visibility = Visibility.Visible;
                 var data = await CallAsync(new { op = generate ? "generate" : "open", inputs });
                 while (data.TryGetProperty("phase", out var phase))
                 {
@@ -170,6 +213,7 @@ public sealed partial class MainWindow
                 commands.IsHitTestVisible = true;
                 commands.Visibility = Visibility.Visible;
                 progress.Visibility = cancel.Visibility = Visibility.Collapsed;
+                message.Visibility = ShowIf(message.Text.Length > 0);
                 stopping = false;
             }
         }
@@ -193,9 +237,12 @@ public sealed partial class MainWindow
             finally { commands.Visibility = Visibility.Visible; }
         }
 
-        var power = Card(Stack(live, ActionButton("Refresh current charge", ReadPower)));
+        var refresh = IconButton("\uE72C", "Refresh current charge on this PC");
+        refresh.Click += async (_, _) => await GuardAsync(ReadPower);
+        var power = Card(Row(new FontIcon { Glyph = "\uE83F", FontSize = 22 }, live, refresh));
+        health.Content = Stack(power, message, progress, cancel, result);
         bool readPowerOnce = false;
-        AddPage("Health", "\uE83F", new ScrollViewer { Content = Stack(power, message, progress, cancel, result) }, async () =>
+        AddPage("Health", "\uE83F", health, async () =>
         {
             if (readPowerOnce) return;
             readPowerOnce = true;
@@ -227,7 +274,7 @@ public sealed partial class MainWindow
             finally { deferral.Complete(); }
         };
 
-        var range = Choose("History relative to latest period", "All periods", "Last 365 days", "Last 90 days", "Last 30 days");
+        var range = Choose("From latest period", "All periods", "Last 365 days", "Last 90 days", "Last 30 days");
         var mix = Choose("Compare", "Full charge", "Active hours • AC vs battery", "Standby hours • AC vs battery");
         (double? Primary, double? Secondary) PlotPeriod(JsonElement row)
         {
@@ -235,16 +282,17 @@ public sealed partial class MainWindow
             var hours = row.GetProperty(mix.SelectedIndex == 1 ? "active_hours" : "standby_hours");
             return hours.ValueKind == JsonValueKind.Array ? (Number(hours[0]), Number(hours[1])) : (null, null);
         }
-        AddReportPage("Capacity", "\uE9D2", Columns(range, mix),
+        AddReportPage("Capacity", "\uE9D2", RustyUi.Tiles(new[] { range, mix }, 250, 2),
             offset => new { op = "periods", days = new[] { 0, 365, 90, 30 }[range.SelectedIndex], offset },
-            row =>
-            {
-                var p = row.GetProperty("period");
-                var (ac, dc) = PlotPeriod(row);
-                string value = mix.SelectedIndex == 0 ? Format(p.GetProperty("full"), $" {Units}") :
-                    ac.HasValue ? $"{ac:N1} h AC  /  {dc:N1} h battery" : "Incomplete durations";
-                return $"{p.GetProperty("date")}    •    {value}";
-            }, PeriodDetail, "No capacity history. Try a report covering more days.", data => mix.SelectedIndex == 0 ? Trend(data.GetProperty("trend")) :
+            () => [
+                new("Period", 1.1, row => row.GetProperty("period").GetProperty("date").ToString(), false),
+                mix.SelectedIndex == 0
+                    ? new("Full charge", 1.25, row => Format(row.GetProperty("period").GetProperty("full"), $" {Units}"))
+                    : new("On AC", 1, row => PlotPeriod(row).Primary is double hours ? $"{hours:N1} h" : "Incomplete"),
+                mix.SelectedIndex == 0
+                    ? new("Health", .85, row => Percent(row.GetProperty("health")))
+                    : new("On battery", 1, row => PlotPeriod(row).Secondary is double hours ? $"{hours:N1} h" : "Incomplete")
+            ], PeriodDetail, "No capacity history. Try a report covering more days.", data => mix.SelectedIndex == 0 ? Trend(data.GetProperty("trend")) :
                 "Hours per period • Solid: AC. Light: battery. Both durations required. AC does not mean charging.", PlotPeriod,
                 reset: () => range.SelectedIndex = mix.SelectedIndex = 0);
 
@@ -259,14 +307,18 @@ public sealed partial class MainWindow
             query.Focus(FocusState.Keyboard);
             query.SelectAll();
         });
-        AddReportPage("Sessions", "\uE945", Columns(mode, source, order, query),
+        AddReportPage("Sessions", "\uE945", RustyUi.Tiles(new FrameworkElement[] { mode, source, order, query }, 170, 4),
             offset => new
             {
                 op = "sessions", offset, grouped = mode.SelectedIndex == 0,
                 power = new[] { "all", "gain", "ac", "battery", "unknown" }[source.SelectedIndex],
                 order = new[] { "recent", "duration", "loss", "gain" }[order.SelectedIndex], query = query.Text
             },
-            row => $"{row.GetProperty("begin")}   •   {row.GetProperty("power")}   •   {Signed(row.GetProperty("delta"), Units)}",
+            () => [
+                new("Started", 1.7, row => row.GetProperty("begin").ToString(), false),
+                new("Power", 1, row => row.GetProperty("power").ToString(), false),
+                new("Change", 1.25, row => Signed(row.GetProperty("delta"), Units))
+            ],
             SessionDetail, "No matching sessions. Clear filters or try a report with adjacent readings no more than 24 hours apart.",
             _ => "Sessions join adjacent readings on the same source, including across activity changes. AC is not proof of charging.",
             reset: () => { mode.SelectedIndex = source.SelectedIndex = order.SelectedIndex = 0; query.Text = ""; });
@@ -291,30 +343,49 @@ public sealed partial class MainWindow
         }
         var from = Hours("Night starts (local)", 17, 23, 21);
         var to = Hours("Until next morning", 1, 12, 8);
-        AddReportPage("Overnight", "\uE708", Columns(from.controls, to.controls),
+        AddReportPage("Overnight", "\uE708", RustyUi.Pair(from.controls, to.controls, 620),
             offset => new { op = "nights", from = (int)from.slider.Value, to = (int)to.slider.Value, offset },
-            row => $"{row.GetProperty("date")}   •   {Format(row.GetProperty("rate"), $" {Units}/h", "N1")}   •   {Duration(row.GetProperty("seconds"))}",
+            () => [
+                new("Night", 1, row => row.GetProperty("date").ToString(), false),
+                new("Loss / hour", 1.25, row => Format(row.GetProperty("rate"), $" {Units}/h", "N1")),
+                new("Observed", 1.1, row => Duration(row.GetProperty("seconds")))
+            ],
             NightDetail, "No measured intervals inside these hours. Widen the window or try a report after an unplugged night.",
             _ => "Complete, non-overlapping unplugged intervals only. Bars show positive net loss per observed hour. Negative loss indicates a gain.",
             row => (Math.Max(0, row.GetProperty("rate").GetDouble()), null), 30,
             () => { from.slider.Value = 21; to.slider.Value = 8; });
 
-        var coverage = Body("");
+        var coverage = Stack();
         AddPage("Report guide", "\uE946", new ScrollViewer { Content = Stack(
-            Card(Stack(Heading("Evidence coverage"), coverage)),
-            Card(Stack(Heading("Reading the measurements"), Body("Windows may aggregate periods of different lengths. Capacity changes use the most recent comparable span and restart after replacement or a design-capacity change. Active and standby time include both power sources."))),
-            Card(Stack(Heading("Missing readings"), Body("Reports need dated observations from one PC. Missing local times, source changes and intervals longer than a day can leave gaps. Overnight coverage includes active use; the chart is not a sleep measurement."))),
-            Card(Stack(Heading("Private report data"), Body("Choose Windows XML or a Battery JSON export up to 24 MiB. Generated XML is removed after parsing. JSON retains manufacturer, chemistry, dates and activity, but omits computer and serial numbers."))),
-            Caption("Ctrl+O open   •   F5 or Ctrl+R generate   •   Ctrl+E export JSON   •   Ctrl+F find sessions   •   Ctrl+1–5 switch views"))
+            coverage,
+            RustyUi.Pair(
+                Card(Stack(Heading("Reading the measurements"), Body("Windows may aggregate periods of different lengths. Capacity changes use the most recent comparable span and restart after replacement or a design-capacity change. Active and standby time include both power sources."),
+                    Heading("Missing readings"), Body("Missing local times, source changes and intervals longer than a day can leave gaps. Overnight coverage includes active use; the chart is not a sleep measurement."))),
+                Card(Stack(Heading("Private report data"), Body("Choose Windows XML or a Battery JSON export up to 24 MiB. Generated XML is removed after parsing. JSON retains manufacturer, chemistry, dates and activity, but omits computer and serial numbers."),
+                    Heading("Keyboard shortcuts"), Facts(("Open", "Ctrl+O"), ("Generate", "F5 or Ctrl+R"),
+                        ("Export JSON", "Ctrl+E"), ("Find sessions", "Ctrl+F"), ("Switch views", "Ctrl+1–5")))), 670))
         }, () =>
         {
-            coverage.Text = _report.ValueKind != JsonValueKind.Object ? "Open or generate a report on Health to check its coverage." :
-                $"{_report.GetProperty("packs").GetArrayLength()} packs   •   {_report.GetProperty("periods")} periods   •   {_report.GetProperty("intervals")} intervals   •   {_report.GetProperty("drains")} energy drains\n" +
-                $"{_report.GetProperty("skipped")} skipped rows   •   {_report.GetProperty("gaps")} long or invalid intervals" +
-                (_report.GetProperty("fallback").GetBoolean() ? "\nUsing EnergyDrains in place of unmeasurable battery intervals." : "") +
-                (Units == "units" ? "\nRelative units may not represent mWh. Compare only like-for-like readings." : "");
+            coverage.Children.Clear();
+            coverage.Children.Add(_report.ValueKind == JsonValueKind.Object ? ReportCoverage() :
+                RustyUi.Empty("\uE9F9", "No report to inspect", "Open or generate a report on Health to check its coverage."));
             return Task.CompletedTask;
         });
+    }
+
+    private Border ReportCoverage()
+    {
+        string Count(string name) => _report.GetProperty(name).GetInt32().ToString("N0");
+        var panel = Stack(Heading("Report coverage"), RustyUi.Pair(
+            Facts(("Packs", $"{_report.GetProperty("packs").GetArrayLength():N0}"), ("Periods", Count("periods")),
+                ("Readings", Count("samples")), ("Sessions", Count("sessions"))),
+            Facts(("Intervals", Count("intervals")), ("Energy drains", Count("drains")),
+                ("Skipped records", Count("skipped")), ("Long or invalid gaps", Count("gaps"))), 570),
+            Note(_report.GetProperty("fallback").GetBoolean()
+                ? "Using EnergyDrains because recent usage lacks measurable unplugged intervals."
+                : "Times use report-local readings unless marked UTC. No values are interpolated."));
+        if (Units == "units") panel.Children.Add(Note("Relative units may not represent mWh. Compare only like-for-like readings."));
+        return Card(panel);
     }
 
     private void RenderHealth(StackPanel result)
@@ -323,34 +394,38 @@ public sealed partial class MainWindow
         var data = _report;
         var trend = data.GetProperty("trend");
         var ac = data.GetProperty("measured").GetInt32();
-        result.Children.Add(Columns(Metric("Capacity health", Percent(data.GetProperty("health")), "Full charge ÷ design"),
-            Metric("Change", trend.ValueKind == JsonValueKind.Null ? "N/A" : Signed(trend.GetProperty("delta"), Units), "Latest comparable span"),
-            Metric("AC sessions gaining charge", ac > 0 ? $"{data.GetProperty("gains")} of {ac}" : "N/A", "Measured AC sessions")));
-        result.Children.Add(Body(Trend(trend)));
+        result.Children.Add(RustyUi.Tiles(new[]
+        {
+            RustyUi.Metric("Capacity health", Percent(data.GetProperty("health")), "Full charge ÷ design"),
+            RustyUi.Metric("Capacity change", trend.ValueKind == JsonValueKind.Null ? "N/A" : Signed(trend.GetProperty("delta"), Units), "Latest comparable span"),
+            RustyUi.Metric("AC sessions with gain", ac > 0 ? $"{data.GetProperty("gains")} of {ac}" : "N/A", "Across measured AC sessions")
+        }, 190, 3));
+        result.Children.Add(Note(Trend(trend)));
+        var packs = new List<FrameworkElement>();
         int index = 0;
         foreach (var row in data.GetProperty("packs").EnumerateArray())
         {
             var pack = row.GetProperty("pack");
             var health = row.GetProperty("health");
             string suffix = pack.GetProperty("relative").GetBoolean() ? " units" : " mWh";
-            var panel = Stack(Heading($"Pack {++index}    •    {Percent(health)}"),
+            var panel = Stack(RustyUi.Toolbar(Heading($"Pack {++index}"), RustyUi.Badge(Percent(health))),
                 Body($"{pack.GetProperty("maker")}   {pack.GetProperty("chemistry")}"));
             if (Number(health) is double level) panel.Children.Add(Meter($"Pack {index} health", level));
-            panel.Children.Add(Body($"Full charge {Format(pack.GetProperty("full"), suffix)}   •   Design {Format(pack.GetProperty("design"), suffix)}   •   Cycles {Format(pack.GetProperty("cycles"))}"));
-            result.Children.Add(Card(panel));
+            panel.Children.Add(Facts(("Full charge", Format(pack.GetProperty("full"), suffix)),
+                ("Design", Format(pack.GetProperty("design"), suffix)), ("Cycles", Format(pack.GetProperty("cycles")))));
+            packs.Add(Card(panel));
         }
-        if (index == 0) result.Children.Add(Body("No installed packs listed. Historical readings may describe an earlier pack."));
-        result.Children.Add(Body("Capacity health is not current charge. Gauge estimates may exceed 100%. Missing values or incompatible relative units prevent a combined estimate."));
+        if (index == 0) packs.Add(RustyUi.Empty("\uE83F", "No installed packs listed", "Historical readings may describe an earlier pack."));
         var samples = data.GetProperty("charge").EnumerateArray().Reverse().ToArray();
         if (samples.Length > 0)
         {
-            var bars = new Grid { Height = 78, ColumnSpacing = 2 };
+            var bars = new Grid { Height = 90, ColumnSpacing = 2 };
             foreach (var reading in samples)
             {
                 var level = reading.GetProperty("percent");
                 var column = new Border
                 {
-                    Height = Math.Clamp(Number(level) ?? 0, 0, 100) * .78,
+                    Height = Math.Clamp(Number(level) ?? 0, 0, 100) * .9, CornerRadius = new(2, 2, 0, 0),
                     Background = (Brush)Application.Current.Resources["PreviewAccent"], VerticalAlignment = VerticalAlignment.Bottom
                 };
                 string text = $"{reading.GetProperty("when")}   •   {reading.GetProperty("state")}   •   {Percent(level)}";
@@ -360,40 +435,53 @@ public sealed partial class MainWindow
                 bars.ColumnDefinitions.Add(new ColumnDefinition());
                 bars.Children.Add(column);
             }
-            result.Children.Add(Card(Stack(Heading("Recent charge levels"), bars,
-                Body($"Last {samples.Length} readings, equally spaced; 0–100% of full. Gaps indicate missing or zero readings."))));
+            var history = Card(Stack(Heading("Recent charge levels"), bars,
+                RustyUi.Cells((Reading(samples[0].GetProperty("when").ToString(), muted: true), 1),
+                    (Reading(samples[^1].GetProperty("when").ToString(), true, true), 1)),
+                Note($"Last {samples.Length} readings, equally spaced; 0–100% of full. Gaps indicate missing or zero readings.")));
+            if (packs.Count == 1) result.Children.Add(RustyUi.Pair(packs[0], history, 700, .8));
+            else
+            {
+                result.Children.Add(RustyUi.Tiles(packs, 290, 3));
+                result.Children.Add(history);
+            }
         }
-        result.Children.Add(Card(Stack(Heading("Report coverage"),
-            Body($"{data.GetProperty("periods")} periods   •   {data.GetProperty("samples")} readings   •   {data.GetProperty("sessions")} sessions\nSkipped records {data.GetProperty("skipped")}   •   Missing or invalid intervals {data.GetProperty("gaps")}"),
-            Body(data.GetProperty("fallback").GetBoolean() ? "Using EnergyDrains because recent usage lacks measurable unplugged intervals." : "Times use report-local readings unless marked UTC. No values are interpolated."),
-            Body("Export to keep measurements before switching reports. JSON includes manufacturer, chemistry, dates and usage."))));
+        else result.Children.Add(RustyUi.Tiles(packs, 290, 3));
+        result.Children.Add(Note("Capacity health is not current charge. Estimates may exceed 100%. Missing values or incompatible relative units prevent a combined estimate."));
+        result.Children.Add(ReportCoverage());
+        result.Children.Add(Note("Export to keep measurements before switching reports. JSON includes manufacturer, chemistry, dates and usage."));
     }
 
     private void AddReportPage(string title, string glyph, FrameworkElement options, Func<int, object> request,
-        Func<JsonElement, string> label, Func<JsonElement, StackPanel> detail, string empty, Func<JsonElement, string> hint,
+        Func<Column[]> getColumns, Func<JsonElement, StackPanel> detail, string empty, Func<JsonElement, string> hint,
         Func<JsonElement, (double? Primary, double? Secondary)>? chartValue = null, int chartLimit = 60, Action? reset = null)
     {
-        var list = new ListView();
-        AutomationProperties.SetName(list, title);
+        var list = ReportList(title, 360);
+        var labels = new Border();
         var selected = new ScrollViewer();
-        var panes = Columns(list, selected);
-        panes.ColumnDefinitions[0].Width = new GridLength(1.25, GridUnitType.Star);
-        var count = Caption("");
-        var info = Body("");
-        var prev = new Button { Content = "Previous", IsEnabled = false };
-        var next = new Button { Content = "Next", IsEnabled = false };
+        var panes = RustyUi.Pair(Card(Stack(labels, list)), selected, 810, 1.25);
+        var count = Note("");
+        var info = Note("");
+        var prev = IconButton("\uE76B", "Previous page");
+        var next = IconButton("\uE76C", "Next page");
+        prev.IsEnabled = next.IsEnabled = false;
         var loading = new ProgressBar { IsIndeterminate = true, Visibility = Visibility.Collapsed };
-        var missing = Card(Stack(Heading("Start with a battery report"), Body("Generate or open one on the Health page."),
-            ActionButton("Go to Health", () => { GoTo(0); return Task.CompletedTask; })));
+        var missing = Stack(RustyUi.Empty(glyph, "Start with a battery report", "Generate or open one on the Health page."),
+            ActionButton("Go to Health", () => { GoTo(0); return Task.CompletedTask; }));
         missing.VerticalAlignment = VerticalAlignment.Top;
+        var noRows = RustyUi.Empty(glyph, "No matching readings", empty);
+        noRows.Visibility = Visibility.Collapsed;
         int offset = 0, generation = 0;
         JsonElement[] rows = [];
-        var content = new Grid { RowSpacing = 12 };
-        var chart = new Grid { Height = 56, ColumnSpacing = 3 };
-        var chartNote = Caption("");
-        var plot = Stack(chart, chartNote);
-        plot.Visibility = Visibility.Collapsed;
-        var actions = Line(ActionButton("Apply filters", () => Load(0), true), prev, next, count);
+        var chart = new Grid { Height = 68, ColumnSpacing = 2 };
+        var chartNote = Note("");
+        var plot = RustyUi.Inset(Stack(chart, chartNote));
+        panes.Visibility = plot.Visibility = Visibility.Collapsed;
+        var actions = RustyUi.Toolbar();
+        var header = Stack(Card(Stack(options, Row(new Grid(), actions, RustyUi.Toolbar(count, prev, next)))), loading, info, plot);
+        var content = Stack(header, panes, noRows);
+        var surface = new ScrollViewer { Content = Stack(missing, content) };
+        actions.Children.Add(ActionButton("Apply filters", () => Load(0), true));
         bool resetting = false;
         if (reset != null)
             actions.Children.Add(ActionButton("Reset", async () =>
@@ -403,15 +491,15 @@ public sealed partial class MainWindow
                 finally { resetting = false; }
                 await Load(0);
             }));
-        var header = Stack(options, actions, loading, info, plot);
-        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        content.RowDefinitions.Add(new RowDefinition());
-        Grid.SetRow(panes, 1);
-        content.Children.Add(header);
-        content.Children.Add(panes);
-        var surface = new Grid();
-        surface.Children.Add(missing);
-        surface.Children.Add(content);
+        void Fit()
+        {
+            double room = Math.Clamp(surface.ActualHeight - header.ActualHeight - 12, 315, 940);
+            list.MaxHeight = room - 64;
+            selected.MaxHeight = panes.ActualWidth >= 810 ? room : double.PositiveInfinity;
+        }
+        surface.SizeChanged += (_, _) => Fit();
+        header.SizeChanged += (_, _) => Fit();
+        panes.SizeChanged += (_, _) => Fit();
         async Task Load(int start)
         {
             int version = ++generation, report = _reportVersion;
@@ -428,10 +516,12 @@ public sealed partial class MainWindow
                 if (start > 0 && start >= total) { await Load(0); return; }
                 offset = start;
                 rows = data.GetProperty("rows").EnumerateArray().ToArray();
+                var columns = getColumns();
                 selected.Content = null;
-                list.Items.Clear();
-                foreach (var row in rows) list.Items.Add(label(row));
-                if (rows.Length > 0) list.SelectedIndex = 0;
+                labels.Child = ReportRow(columns);
+                Populate(list, columns, rows);
+                panes.Visibility = ShowIf(rows.Length > 0);
+                noRows.Visibility = ShowIf(rows.Length == 0);
                 plot.Visibility = ShowIf(chartValue != null && rows.Length > 0);
                 if (chartValue != null && rows.Length > 0)
                 {
@@ -449,7 +539,7 @@ public sealed partial class MainWindow
                         void Segment(double value, double opacity) => segments.Children.Add(new Border
                         {
                             Background = (Brush)Application.Current.Resources["PreviewAccent"],
-                            Height = 52 * value / peak, Opacity = opacity
+                            Height = 64 * value / peak, Opacity = opacity
                         });
                         if (secondary.HasValue) Segment(secondary.Value, .45);
                         if (primary is double value && value + (secondary ?? 0) > 0) Segment(value, 1);
@@ -460,7 +550,7 @@ public sealed partial class MainWindow
                             Padding = new Thickness(0), MinWidth = 0, MinHeight = 3, MaxWidth = 64,
                             VerticalAlignment = VerticalAlignment.Bottom, HorizontalAlignment = HorizontalAlignment.Stretch
                         };
-                        string description = label(rows[i]);
+                        string description = Describe(columns, rows[i]);
                         ToolTipService.SetToolTip(bar, description);
                         AutomationProperties.SetName(bar, description);
                         bar.Click += (_, _) => { list.SelectedIndex = index; list.ScrollIntoView(list.SelectedItem); };
@@ -473,7 +563,8 @@ public sealed partial class MainWindow
                 prev.IsEnabled = offset > 0;
                 next.IsEnabled = offset + rows.Length < total;
                 count.Text = rows.Length > 0 ? $"{offset + 1}–{offset + rows.Length} of {total}" : "0 matches";
-                info.Text = rows.Length == 0 ? empty : hint(data);
+                info.Text = rows.Length == 0 ? "" : hint(data);
+                info.Visibility = ShowIf(rows.Length > 0);
             }
             finally { if (generation == version) loading.Visibility = Visibility.Collapsed; }
         }
@@ -506,7 +597,9 @@ public sealed partial class MainWindow
         var health = row.GetProperty("health");
         string end = p.GetProperty("end").GetString() is string date ? $" to {date}" : "";
         var panel = Stack(Heading($"{p.GetProperty("date")}{end}"),
-            Body($"Full    {Format(p.GetProperty("full"), " " + Units)}\nDesign    {Format(p.GetProperty("design"), " " + Units)}\nCycles    {Format(p.GetProperty("cycles"))}\nHealth    {Percent(health)}"));
+            Facts(("Full charge", Format(p.GetProperty("full"), " " + Units)),
+                ("Design", Format(p.GetProperty("design"), " " + Units)),
+                ("Cycles", Format(p.GetProperty("cycles"))), ("Health", Percent(health))));
         if (Number(health) is double level) panel.Children.Add(Meter("Capacity health", level));
         if (p.GetProperty("changed").GetBoolean()) panel.Children.Add(Body("Battery replacement reported."));
         foreach (string key in new[] { "active", "standby" })
@@ -514,11 +607,22 @@ public sealed partial class MainWindow
             var times = p.GetProperty(key);
             var share = row.GetProperty(key + "_share");
             panel.Children.Add(Heading(key == "active" ? "Active use" : "Connected standby"));
-            panel.Children.Add(Body($"AC    {Duration(times.GetProperty("ac"))}\nBattery    {Duration(times.GetProperty("dc"))}\nAC share    {Percent(share)}"));
+            panel.Children.Add(Facts(("AC", Duration(times.GetProperty("ac"))),
+                ("Battery", Duration(times.GetProperty("dc"))), ("AC share", Percent(share))));
             if (Number(share) is double n) panel.Children.Add(Meter("Time on AC", n));
         }
         return panel;
     }
+
+    private StackPanel PowerChange(JsonElement row) => Stack(
+        Heading(row.GetProperty("power").ToString()),
+        Body($"{row.GetProperty("begin")} – {row.GetProperty("end")}"),
+        Facts(("State at start", row.GetProperty("state").ToString()),
+            ("Elapsed", Duration(row.GetProperty("seconds"))),
+            ("Net change", Signed(row.GetProperty("delta"), Units)),
+            ("Average change", Format(row.GetProperty("rate"), $" {Units}/h", "+0.0;-0.0;0.0")),
+            ("Before", $"{Format(row.GetProperty("before"), " " + Units)} · {Percent(row.GetProperty("from_pct"))}"),
+            ("After", $"{Format(row.GetProperty("after"), " " + Units)} · {Percent(row.GetProperty("to_pct"))}")));
 
     private void Intervals(StackPanel panel, JsonElement row)
     {
@@ -526,27 +630,25 @@ public sealed partial class MainWindow
         int report = _reportVersion, start = 0;
         var ids = row.GetProperty("ids").EnumerateArray().Select(i => i.GetInt32()).ToArray();
         var title = Heading("");
-        var parts = new ListView { MaxHeight = 255 };
-        var endpoints = Body("");
+        var parts = ReportList("Constituent intervals", 220);
+        var endpoints = new Border();
+        Column[] columns = [
+            new("Started", 1.25, item => item.GetProperty("begin").ToString(), false),
+            new("State", 1, item => item.GetProperty("state").ToString(), false),
+            new("Change", 1.1, item => Signed(item.GetProperty("delta"), Units))
+        ];
         JsonElement[] current = [];
         parts.SelectionChanged += (_, _) =>
         {
             if (parts.SelectedIndex < 0 || parts.SelectedIndex >= current.Length) return;
-            var item = current[parts.SelectedIndex];
-            endpoints.Text = $"{item.GetProperty("power")}   •   {item.GetProperty("state")}\n" +
-                $"{item.GetProperty("begin")}   •   {Format(item.GetProperty("before"), " " + Units)}   •   {Percent(item.GetProperty("from_pct"))}\n" +
-                $"{item.GetProperty("end")}   •   {Format(item.GetProperty("after"), " " + Units)}   •   {Percent(item.GetProperty("to_pct"))}\n" +
-                $"Average change   {Format(item.GetProperty("rate"), $" {Units}/h", "+0.0;-0.0;0.0")}";
+            endpoints.Child = RustyUi.Inset(PowerChange(current[parts.SelectedIndex]));
         };
-        AutomationProperties.SetName(parts, "Constituent intervals");
-        var previous = new Button { Content = "Previous" };
-        var next = new Button { Content = "Next" };
+        var previous = IconButton("\uE76B", "Previous intervals");
+        var next = IconButton("\uE76C", "Next intervals");
         void Show(JsonElement page)
         {
             current = page.EnumerateArray().ToArray();
-            parts.ItemsSource = current.Select(item =>
-                $"{item.GetProperty("begin")} – {item.GetProperty("end")}\n{item.GetProperty("state")}   •   {Duration(item.GetProperty("seconds"))}   •   {Signed(item.GetProperty("delta"), Units)}").ToArray();
-            if (current.Length > 0) parts.SelectedIndex = 0;
+            Populate(parts, columns, current);
             title.Text = $"Intervals {start + 1}–{start + page.GetArrayLength()} of {count}";
             previous.IsEnabled = start > 0;
             next.IsEnabled = start + page.GetArrayLength() < count;
@@ -562,27 +664,28 @@ public sealed partial class MainWindow
         previous.Click += async (_, _) => await GuardAsync(() => Load(Math.Max(0, start - 32)));
         next.Click += async (_, _) => await GuardAsync(() => Load(start + 32));
         Show(row.GetProperty("parts"));
-        panel.Children.Add(title);
+        panel.Children.Add(count > 32 ? RustyUi.Toolbar(title, previous, next) : title);
+        panel.Children.Add(ReportRow(columns));
         panel.Children.Add(parts);
         panel.Children.Add(endpoints);
-        if (count > 32) panel.Children.Add(Line(previous, next));
     }
 
     private StackPanel SessionDetail(JsonElement row)
     {
-        var panel = Stack(Heading(row.GetProperty("power").ToString()),
-            Body($"{row.GetProperty("begin")} – {row.GetProperty("end")}\nElapsed    {Duration(row.GetProperty("seconds"))}\nNet change    {Signed(row.GetProperty("delta"), Units)}"),
-            Body($"State at start   {row.GetProperty("state")}\nAverage change   {Format(row.GetProperty("rate"), $" {Units}/h", "+0.0;-0.0;0.0")}"),
-            Body($"Before    {Format(row.GetProperty("before"), " " + Units)}   •   {Percent(row.GetProperty("from_pct"))}\nAfter    {Format(row.GetProperty("after"), " " + Units)}   •   {Percent(row.GetProperty("to_pct"))}"));
-        Intervals(panel, row);
+        var panel = PowerChange(row);
+        if (row.GetProperty("count").GetInt32() > 1) Intervals(panel, row);
         return panel;
     }
 
     private StackPanel NightDetail(JsonElement row)
     {
         var panel = Stack(Heading($"Night of {row.GetProperty("date")}"),
-            Body($"Observed    {Duration(row.GetProperty("seconds"))}\nNet loss    {Format(row.GetProperty("loss"), " " + Units)}\nPer hour    {Format(row.GetProperty("rate"), $" {Units}/h", "N1")}\nPercentage points lost    {Format(row.GetProperty("points"), "", "N1")}\nOverlapping intervals skipped    {row.GetProperty("overlaps")}"),
-            Body("This includes active use; Windows does not establish what caused the drain."));
+            Facts(("Observed", Duration(row.GetProperty("seconds"))),
+                ("Net loss", Format(row.GetProperty("loss"), " " + Units)),
+                ("Per hour", Format(row.GetProperty("rate"), $" {Units}/h", "N1")),
+                ("Percentage points lost", Format(row.GetProperty("points"), "", "N1")),
+                ("Overlaps skipped", row.GetProperty("overlaps").ToString())),
+            Note("This includes active use; Windows does not establish what caused the drain."));
         Intervals(panel, row);
         return panel;
     }
