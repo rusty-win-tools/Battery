@@ -1,5 +1,10 @@
 <p align="center"><img src="docs/images/banner.svg" width="100%" alt="Rusty Battery: Check battery health, charging and overnight drain"></p>
 <h1 align="center"><img src="docs/images/icon.svg" width="40" height="40" align="middle" alt=""> Rusty Battery</h1>
+<p align="center">
+  <a href="https://github.com/rusty-win-tools/Battery/actions/workflows/windows.yml"><img src="https://github.com/rusty-win-tools/Battery/actions/workflows/windows.yml/badge.svg?branch=main" alt="Windows CI and release"></a>
+  <a href="https://github.com/rusty-win-tools/Battery/actions/workflows/security.yml"><img src="https://github.com/rusty-win-tools/Battery/actions/workflows/security.yml/badge.svg?branch=main" alt="Repository security"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
+</p>
 <p align="center"><a href="#windows-downloads">Install</a> &middot; <a href="#get-a-report">Get a report</a> &middot; <a href="#shortcuts">Shortcuts</a> &middot; <a href="#privacy">Privacy</a> &middot; <a href="#build">Build</a> &middot; <a href="https://github.com/rusty-win-tools/Battery/blob/main/docs/images/icon.ico?raw=true">Windows icon</a></p>
 
 Battery is an offline Windows battery report reader. Compare full-charge estimates with design capacity, explore charge changes between readings and see how much energy was lost during observed portions of the night.
@@ -14,12 +19,12 @@ Choose the download that matches **Settings > System > About > System type**. No
 | Windows on Arm (ARM64) | [Install ARM64](https://github.com/rusty-win-tools/Battery/releases/latest/download/Battery-windows-arm64.msi) | [ARM64 ZIP](https://github.com/rusty-win-tools/Battery/releases/latest/download/Battery-windows-arm64.zip) |
 
 - **Installer:** Close the app before updating. Run the MSI, then open **Rusty Battery** from Start. It installs for your account only. Uninstall in **Settings > Apps** without removing your data or portable copies.
-- **Portable:** Extract the ZIP to a folder and run `Battery.exe`. No setup is required.
+- **Portable:** Extract the **entire ZIP** into a new folder and run `Battery.exe`. Keep `rusty-battery-engine.exe`, the runtime, resources and subfolders together.
 
-Find standalone executables and checksums on the [release page](https://github.com/rusty-win-tools/Battery/releases).
-To verify an MSI, ZIP or EXE, open PowerShell in your download folder and run
-`Get-FileHash .\Battery-windows-x64.msi -Algorithm SHA256`, replacing the filename with yours.
-Compare the hash with the entry for that filename in `SHA256SUMS.txt` from the same release.
+Both formats contain the WinUI 3 app, its local Rust engine, .NET and the Windows App SDK.
+`Battery.exe` alone is not a portable copy. To check the download in PowerShell, run
+`Get-FileHash .\Battery-windows-x64.msi -Algorithm SHA256`, replacing the filename with your MSI or ZIP.
+Compare the hash with the entry in [SHA256SUMS.txt](https://github.com/rusty-win-tools/Battery/releases/latest/download/SHA256SUMS.txt) from the same release.
 
 ## Get a report
 
@@ -45,7 +50,7 @@ F5 or Ctrl+R generates; Ctrl+O opens; Ctrl+E exports; Ctrl+1–5 changes views; 
 
 ## Privacy
 
-No network, telemetry, elevation or power-setting changes. Generated XML may contain machine and battery identifiers. It is created in a private working folder under `%LOCALAPPDATA%\Rusty\Battery` and removed after parsing; an interrupted process may leave a `scan-` folder there. Appearance preferences are local. The JSON export excludes computer names and battery serial numbers but includes manufacturer, chemistry, dates and usage. Share only with people you trust.
+No network, telemetry, elevation or power-setting changes. Generated XML may contain machine and battery identifiers. It is created in a private working folder under `%LOCALAPPDATA%\Rusty\Battery.WinUI` and removed after parsing; an interrupted process may leave a `scan-` folder there. Appearance preferences are local. The JSON export excludes computer names and battery serial numbers but includes manufacturer, chemistry, dates and usage. Share only with people you trust.
 
 ## Troubleshooting
 
@@ -73,22 +78,28 @@ Removing a workset never removes source files.
 
 From Hub or a shortcut, `Battery.exe --handoff "C:\Example\Battery.xml"` uses the same import flow as a drop. Open a Windows battery XML report or a Battery JSON export. This does not generate a report.
 
-## WinUI 3 preview
+## WinUI 3 and local builds
 
-The optional WinUI 3 interface uses a local Rust engine. It stores its own settings
-and Worksets under `%LOCALAPPDATA%\Rusty\Battery.WinUI`. The release downloads
-still use the original interface; some features and shortcuts differ.
+The Windows downloads use WinUI 3 and a local Rust engine. Settings and
+Worksets live in `%LOCALAPPDATA%\Rusty\Battery.WinUI`, separate from the classic app.
 
-From the repository root, with the .NET 10 SDK, Windows App Runtime 2, stable Rust
+For a framework-dependent build, use the .NET 10 SDK, Windows App Runtime 2, stable Rust
 for MSVC, Visual C++ tools and the Windows SDK:
 
 ```powershell
-dotnet build .\winui\RustyBattery.csproj -c Release -r win-x64
+dotnet build .\winui\RustyBattery.csproj -c Release -r win-x64 -p:Platform=x64
 cargo test --locked --release --manifest-path .\winui\engine\Cargo.toml
 ```
 
-Open `RustyBattery.exe` in the build output. Keep `rusty-battery-engine.exe` and
+Open `Battery.exe` in the build output. Keep `rusty-battery-engine.exe` and
 the other output files beside it. Press **Ctrl+Alt+J** for Worksets and help.
+
+For a self-contained build, run `.\release.ps1` from the repository root.
+It checks the Rust engine, publishes the WinUI project and verifies the ZIP
+under `dist`. The root Cargo project also contains the classic interface.
+GitHub Actions builds x64 and ARM64, checks the installers against the ZIPs,
+and publishes both formats and checksums only for the current approved PR
+merge on `main`.
 
 ## Build
 
@@ -96,7 +107,7 @@ Use current stable Rust MSVC, Visual Studio C++ build tools and the Windows SDK.
 
 ### Build the Windows installer
 
-From the repository root in PowerShell 7.3 or later, with the .NET 8 SDK or newer:
+From the repository root in PowerShell 7.3 or later, with the .NET 10 SDK:
 
 ```powershell
 .\release.ps1 -Architecture x64
@@ -104,5 +115,5 @@ From the repository root in PowerShell 7.3 or later, with the .NET 8 SDK or newe
 ```
 
 Use `arm64` in both commands for Windows on Arm. The installer script restores WiX 5.0.2
-in a temporary folder and checks the packaged executable against the ZIP before writing
+in a temporary folder and checks every installed file against the ZIP before writing
 the MSI to `dist`.
