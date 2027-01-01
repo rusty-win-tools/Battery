@@ -50,7 +50,7 @@ F5 or Ctrl+R generates; Ctrl+O opens; Ctrl+E exports; Ctrl+1–5 changes views; 
 
 ## Privacy
 
-No network, telemetry, elevation or power-setting changes. Generated XML may contain machine and battery identifiers. It is created in a private working folder under `%LOCALAPPDATA%\Rusty\Battery.WinUI` and removed after parsing; an interrupted process may leave a `scan-` folder there. Appearance preferences are local. The JSON export excludes computer names and battery serial numbers but includes manufacturer, chemistry, dates and usage. Share only with people you trust.
+Battery reports require no network, telemetry, elevation or power-setting changes. Generated XML may contain machine and battery identifiers. It is created in a private working folder under `%LOCALAPPDATA%\Rusty\Battery.WinUI` and removed after parsing; an interrupted process may leave a `scan-` folder there. Appearance preferences are local. The JSON export excludes computer names and battery serial numbers but includes manufacturer, chemistry, dates and usage. Share only with people you trust.
 
 ## Troubleshooting
 
@@ -59,6 +59,13 @@ If Windows cannot generate a report, check for a detected battery or open an exi
 ## Limitations
 
 Requires Windows 10 or 11 with battery reporting for generation. Firmware, policy, Windows retention and the report schema affect coverage. Windows may aggregate several days or weeks. Relative capacity units need not be mWh. Records are estimates, not a hardware diagnosis, a runtime forecast or proof of a particular drain cause.
+
+## App updates
+
+**App updates > Check for updates** compares this copy with the latest stable release on GitHub.
+Turn on **Check automatically** for daily checks while the app is open and an in-app notice for each new version.
+Checks are optional and off by default. They request only this app's public release address, never upload
+your files or install anything. Check preferences and results are saved locally.
 
 ## Worksets and offline guide
 
